@@ -1,0 +1,10 @@
+# Version the Python project, dependencies, tests, and CSV results.
+*
+!*/
+!/.gitignore
+!/main.py
+!/requirements.txt
+!/dpo_imdb/**/*.py
+!/experiments/**/*.py
+!/tests/**/*.py
+!/results/full/**/*.csv

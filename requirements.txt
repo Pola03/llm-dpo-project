@@ -1,0 +1,9 @@
+# Install a CUDA-enabled PyTorch >= 2.6 separately for real GPU runs.
+transformers==4.57.6
+datasets==4.4.2
+numpy
+pandas
+matplotlib
+tqdm
+scikit-learn
+packaging
