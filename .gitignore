@@ -10,4 +10,5 @@
 !/results/full/**/*.csv
 !slides*
 !report.pdf
+!report.tex
 !/report/*
