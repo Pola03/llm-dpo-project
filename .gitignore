@@ -8,6 +8,7 @@
 !/experiments/**/*.py
 !/tests/**/*.py
 !/results/full/**/*.csv
+!/results/presentation_figures/**
 !slides*
 !report.pdf
 !report.tex
