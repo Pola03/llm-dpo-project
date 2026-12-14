@@ -1,8 +1,8 @@
-\documentclass[11pt,a4paper]{article}
+\documentclass[10pt,a4paper]{article}
 
 \usepackage[utf8]{inputenc}
 \usepackage[T1]{fontenc}
-\usepackage[margin=2.3cm]{geometry}
+\usepackage[margin=2cm]{geometry}
 \usepackage{amsmath,amssymb,amsthm}
 \usepackage{graphicx}
 \usepackage{booktabs}
@@ -28,7 +28,7 @@
 \maketitle
 
 \begin{abstract}
-Direct Preference Optimization (DPO)~\cite{rafailov2023dpo} replaces the reward-modelling and reinforcement-learning stages of RLHF with a single classification loss on pairs of preferred and rejected answers. It rests on one observation: the optimal policy of the KL-regularised RLHF objective has a closed form, so the reward can be rewritten as a log-ratio between the policy and a frozen reference model. We present this derivation, explain what the DPO gradient does, and assess the paper's experimental evidence. We then reimplement DPO from scratch on a small controlled task (GPT-2 on IMDb, with a sentiment classifier as ground-truth reward) and study \todo{one sentence: the two experiments and the main finding}.
+Direct Preference Optimization (DPO)~\cite{rafailov2023dpo} replaces the reward-modelling and reinforcement-learning stages of RLHF with a single classification loss on pairs of preferred and rejected answers. It rests on one observation: the optimal policy of the KL-regularised RLHF objective has a closed form, so the reward can be rewritten as a log-ratio between the policy and a frozen reference model. We explain this derivation and what it does and does not guarantee, assess the paper's evidence, and reimplement DPO from scratch on a controlled task (GPT-2 on IMDb, with a sentiment classifier as known reward). Over five seeds, DPO beats supervised fine-tuning on the same preferred answers (79\% vs 68\% positive) with about half its KL divergence. $\beta$ orders the reward--KL trade-off but more weakly than the closed form suggests, and the policy ranks unseen pairs correctly 80\% of the time through its log-ratio to the reference, while its raw likelihood stays at chance.
 \end{abstract}
 
 %=====================================================================
@@ -38,7 +38,7 @@ A pretrained language model imitates everything in its training data, so it can 
 
 DPO claims to solve exactly the same objective with neither a separate reward model nor reinforcement learning. Its loss is a binary cross-entropy on preference pairs, computed from the policy and a frozen reference model. The paper reports that DPO matches or outperforms PPO-based RLHF on controlled sentiment generation, summarisation and single-turn dialogue, with models of up to 6B parameters.
 
-Section~\ref{sec:background} recalls preference modelling and the RLHF pipeline. Section~\ref{sec:dpo} derives DPO, explains its gradient and the meaning of the title. Section~\ref{sec:critique} gives our critical reading of the paper. Sections~\ref{sec:setup}--\ref{sec:conclusion} present our reimplementation, our experiments and what we learned from them.
+Section~\ref{sec:background} recalls preference modelling and the RLHF pipeline. Section~\ref{sec:dpo} derives DPO, explains its gradient and the meaning of the title, and ends with our reading of what the derivation does and does not guarantee in practice. Section~\ref{sec:critique} gives our critical assessment of the paper's evidence and the questions it leaves open. Section~\ref{sec:impl} describes our from-scratch implementation and the choices it required, and Sections~\ref{sec:results}--\ref{sec:discussion} report a five-seed study designed to test three of these open questions on a controlled task.
 
 %=====================================================================
 \section{Background: preference learning and RLHF}\label{sec:background}
@@ -59,7 +59,7 @@ The reward model is needed because the next stage scores answers the policy gene
 \begin{equation}\label{eq:rlhf}
 \max_{\pith}\; \E_{x\sim\mathcal{D},\,y\sim\pith(\cdot\mid x)}\big[r_\phi(x,y)\big] - \beta\,\KL\big[\pith(y\mid x)\,\|\,\piref(y\mid x)\big].
 \end{equation}
-The KL term keeps the policy where the reward model is accurate and prevents collapse onto a few high-reward answers; $\beta$ sets its strength. Because sampling text is not differentiable, \eqref{eq:rlhf} is optimised with PPO.
+The KL term keeps the policy where the reward model is accurate and prevents collapse onto a few high-reward answers, and $\beta$ sets its strength. Because sampling text is not differentiable, \eqref{eq:rlhf} is optimised with PPO.
 
 %=====================================================================
 \section{Direct Preference Optimization}\label{sec:dpo}
@@ -94,78 +94,114 @@ Differentiating~\eqref{eq:dpo} gives
 The update raises the likelihood of $y_w$ and lowers that of $y_l$, weighted by how wrongly the implicit reward currently orders the pair. Pairs that are already well ranked contribute little. Without this weight, the objective reduces to unlikelihood training~\cite{welleck2019neural}, which the paper finds to degenerate into repetitive text on summarisation (paper Table~3).
 
 \subsection{Why ``your language model is secretly a reward model''}
-Two rewards that differ by a function $f(x)$ of the prompt induce the same preferences (Lemma~1) and the same optimal policy (Lemma~2), so rewards are only defined up to such equivalence classes. Theorem~1 shows that every class contains exactly one reward of the form $\beta\log\frac{\pi(y\mid x)}{\piref(y\mid x)}$: the one normalised so that $\sum_y\piref(y\mid x)e^{r(x,y)/\beta}=1$. Parametrising the reward through a policy therefore loses no generality, and the policy that defines the reward is its own optimal policy. The same view explains PPO's instability: the normalising term acts as a soft value function that must otherwise be learned or estimated to reduce gradient variance (paper §5.2).
+Two rewards that differ by a function $f(x)$ of the prompt induce the same preferences (Lemma~1) and the same optimal policy (Lemma~2), so rewards are only defined up to such equivalence classes. Theorem~1 shows that every class contains exactly one reward of the form $\beta\log\frac{\pi(y\mid x)}{\piref(y\mid x)}$: the one normalised so that $\sum_y\piref(y\mid x)e^{r(x,y)/\beta}=1$. Parametrising the reward through a policy therefore loses no generality, and the policy that defines the reward is its own optimal policy. The same view explains PPO's instability: the normalising term acts as a soft value function that must otherwise be learned or estimated to reduce gradient variance (paper \S5.2).
 
-\subsection{Practical pipeline}
-DPO needs a fixed dataset of pairs and a reference model. When preferences were collected on samples from a known $\pi^{\mathrm{SFT}}$, that model is used as $\piref$; otherwise $\piref$ is obtained by fine-tuning on the preferred answers. The paper uses $\beta=0.1$ (0.5 for summarisation), batch size 64, RMSprop with learning rate $10^{-6}$ and 150 warm-up steps.
+\subsection{Our reading: what the derivation guarantees, and what it does not}\label{sec:reading}
+The derivation is exact, but it is a statement about optima over \emph{all} policies. Three consequences matter in practice, and each motivates one of our experiments.
+\begin{itemize}
+  \item \emph{$\beta$ sets a target, not a trajectory.} Equation~\eqref{eq:opt} says how far $\pi^*$ is from $\piref$ for a given $\beta$. A network trained for a few steps on a few hundred pairs is not $\pi^*$, so how far it actually moves also depends on the training budget. Whether $\beta$ still controls the KL in that regime is an empirical question (E1).
+  \item \emph{The reference is part of the loss.} Unlike supervised fine-tuning on $y_w$, DPO learns from the rejected answer and measures every change relative to $\piref$. This should both help reward and limit drift on the same data (E2).
+  \item \emph{The reward is relative.} The loss only constrains the \emph{difference} of log-ratios. It can be decreased by lowering $\log\pith(y_l)$ more than $\log\pith(y_w)$, so nothing forces the preferred answer to become more likely in absolute terms. ``The language model is a reward model'' should therefore be read as: the \emph{log-ratio} ranks answers, not the likelihood itself (E3).
+\end{itemize}
+Finally, DPO needs only a fixed dataset of pairs and a reference. When preferences were collected on samples from a known $\pi^{\mathrm{SFT}}$, as in our study, that model is the natural $\piref$. Otherwise, the paper fine-tunes $\piref$ on the preferred answers.
 
 %=====================================================================
 \section{Critical analysis of the paper}\label{sec:critique}
 
-\paragraph{Motivation.} The problem is well motivated: RLHF's complexity and instability are real obstacles, and DPO removes them while keeping the same objective. The derivation is short and elegant, and the resulting algorithm takes a few lines of code (paper App.~B). We find the paper clearly written; the theoretical section (§5) is denser and states the change of variables twice, but the main argument fits in one page.
+\paragraph{Motivation.} The problem is well motivated: RLHF's complexity and instability are real obstacles, and DPO removes them while keeping the same objective. The derivation is short and elegant, and the resulting algorithm takes a few lines of code (paper App.~B). We find the paper interesting, and it explains a complex subject clearly.
 
-\paragraph{What the experiments show.} On IMDb sentiment, where the true reward is known, DPO's reward--KL frontier dominates PPO, even PPO trained on the true reward (paper Fig.~2, left); this is the cleanest evidence that DPO optimises objective~\eqref{eq:rlhf} well. On TL;DR summarisation, DPO reaches about 61\% win rate against reference summaries versus 57\% for PPO at their best temperatures, and is more robust to the sampling temperature. On Anthropic-HH dialogue, it is the only computationally cheap method that beats the dataset's preferred answers. Transferred to CNN/DailyMail news, its win rate stays above PPO's (0.36 vs 0.26).
+\paragraph{What the experiments show.} On IMDb sentiment, where the true reward is known, DPO's reward--KL frontier dominates PPO, even PPO trained on the true reward (paper Fig.~2, left). This is the cleanest evidence that DPO optimises objective~\eqref{eq:rlhf} well. On TL;DR summarisation, DPO reaches about 61\% win rate against reference summaries versus 57\% for PPO at their best temperatures, and is more robust to the sampling temperature. On Anthropic-HH dialogue, it is the only computationally cheap method that beats the dataset's preferred answers. Transferred to CNN/DailyMail news, its win rate stays above PPO's (0.36 vs 0.26).
 
 \paragraph{Are we convinced?} Largely, with caveats.
 \begin{itemize}
   \item \emph{Evaluation by GPT-4.} Real-task results rely on GPT-4 as judge, and the authors show the win rates change with the judging prompt. Their human study is small (25 raters) and inter-human agreement is only 65\% on DPO vs PPO, so small differences in win rate should not be over-interpreted.
   \item \emph{Tuning asymmetry.} DPO's $\beta$ is barely tuned, which the authors present as a strength, but PPO's results depend heavily on implementation details, and the dialogue PPO baseline is an external checkpoint that underperforms the base model. Best-of-128 is then used as a proxy for PPO.
-  \item \emph{Scale.} Models reach at most 6B parameters; whether the advantage holds for much larger models is left open.
+  \item \emph{Scale.} Models reach at most 6B parameters, and whether the advantage holds for much larger models is left open.
   \item \emph{Offline data.} DPO learns only from a fixed set of pairs and never sees its own samples, whereas PPO evaluates fresh generations. How DPO behaves when its outputs drift away from the data is not studied, nor is reward over-optimisation, which the authors list as open questions.
   \item \emph{Length.} Some DPO dialogue samples are long and partly wrong yet still win (paper Tables~9--10). Whether DPO exploits a length bias of the judge or of the data is not measured.
 \end{itemize}
 
-\paragraph{Missing baselines and experiments.} The natural ablation of the weighting term (unlikelihood) is only run on sentiment, and its quantitative frontier is the only evidence for the weight's importance. We would also have liked to see how the log-probabilities of $y_w$ and $y_l$ evolve during training, sensitivity to noisy labels, and an explicit comparison of compute cost against PPO.
+\paragraph{Missing baselines and experiments.} The natural ablation of the weighting term (unlikelihood) is only run on sentiment, and its quantitative frontier is the only evidence for the weight's importance. Each point of the IMDb frontier is a single checkpoint of a single run, with no variability across seeds, so the size of the gaps between methods is hard to judge. We would also have liked to see how the log-probabilities of $y_w$ and $y_l$ evolve during training, whether the implicit reward generalises to unseen pairs, sensitivity to noisy labels, and an explicit comparison of compute cost against PPO.
 
-\paragraph{Impact.} The lesson generalises beyond the three tasks: whenever the optimum of a regularised objective is known up to a normalising constant, a pairwise loss can cancel that constant. DPO has since become a standard post-training method and has motivated many variants. \todo{optional: one or two follow-up methods you discuss in the talk}
+\paragraph{Impact.} The lesson generalises beyond the three tasks: whenever the optimum of a regularised objective is known up to a normalising constant, a pairwise loss can cancel that constant. DPO has since become a standard post-training method and has motivated many variants.
 
 %=====================================================================
-\section{Our implementation and experimental setup}\label{sec:setup}
+\section{Our implementation}\label{sec:impl}
 
-We reproduce a small version of the paper's controlled sentiment experiment, where the true reward is available so that the reward--KL trade-off can be measured exactly.
+We reproduce a small version of the paper's controlled sentiment task: continue an IMDb review prefix with positive sentiment. A sentiment classifier plays the human labeller, so the reward is known exactly and the reward--KL trade-off can be measured, which is not possible on the paper's real tasks. The whole pipeline is our own code (\texttt{dpo\_imdb/}, PyTorch and \texttt{transformers}), with no preference-optimisation library.
 
+\paragraph{Pipeline.} (1) \emph{Reference:} GPT-2 small (124M) fine-tuned by us on 2{,}000 IMDb reviews (one epoch). It is $\pi^{\mathrm{SFT}}=\piref$, frozen, and every policy starts from it. (2) \emph{Preferences:} for 1{,}000 other reviews, we take the first 8 tokens as prompt, sample two 48-token completions from $\piref$ and score them with SiEBERT, a RoBERTa-large sentiment classifier. The reward is its positive-class probability, and the better completion is $y_w$. (3) \emph{Training:} DPO~\eqref{eq:dpo}, or the Preferred-FT baseline (negative log-likelihood of $y_w$ only), on the same pairs with the same optimiser: AdamW, learning rate $10^{-5}$, effective batch 16, two epochs ($\approx$48 updates, about 25\,s on a consumer GPU \todo{the GPU you ran on}). (4) \emph{Evaluation} on 100 prompts from the IMDb test split, three samples each.
+
+\paragraph{Choices the paper does not spell out.} Turning equation~\eqref{eq:dpo} into working code required decisions that affect the results.
 \begin{itemize}
-  \item \textbf{Policy and reference.} GPT-2 small (124M) fine-tuned on IMDb reviews \todo{checkpoint used, e.g.\ \texttt{lvwerra/gpt2-imdb}}; the policy is initialised from the reference, which stays frozen.
-  \item \textbf{Ground-truth reward.} A sentiment classifier \todo{checkpoint used}; the reward of a completion is \todo{the positive-class logit / probability}.
-  \item \textbf{Preference data.} For \todo{N} review prefixes of 2--8 tokens, we sample \todo{K} completions of \todo{L} tokens from the reference, score them with the classifier and form \todo{number} pairs (preferred = higher reward).
-  \item \textbf{Training.} DPO loss~\eqref{eq:dpo} implemented from scratch in PyTorch, sequence log-probabilities summed over completion tokens; \todo{optimiser, learning rate, batch size, number of steps, hardware and run time}.
-  \item \textbf{Evaluation.} On \todo{number} held-out prefixes, we report the mean classifier reward and the sequence-level KL to the reference, estimated by Monte Carlo as $\E_{y\sim\pith}\big[\log\pith(y\mid x)-\log\piref(y\mid x)\big]$.
+  \item \emph{Sequence log-probabilities.} $\log\pith(y\mid x)$ is the \emph{sum} of token log-probabilities over the completion only: prompt and padding are masked, and the end-of-sequence token is scored, so stopping early is also something the loss can reward or penalise.
+  \item \emph{Reference caching and precision.} $\piref$ is frozen, so its log-probabilities are computed once, in FP32, and stored. Each DPO step then runs only the policy, on $y_w$ and $y_l$ (twice the tokens of Preferred-FT, about 84k vs 42k per run). Training uses FP16 mixed precision, but reference scores and all evaluation stay in FP32. This matters more than we expected: DPO policies end up only 0.02--0.03 nats per token away from the reference (Section~\ref{sec:results}), the same order as the FP16 rounding error we measured on token log-probabilities ($\approx$0.02).
+  \item \emph{Pair filtering.} With a known reward, a pair whose two completions score almost the same is a coin flip under~\eqref{eq:bt} and carries mostly noise. We keep a pair only if the reward gap is at least 0.1, which leaves $380\pm16$ pairs out of 1{,}000 prompts: fewer data, but cleaner labels.
+  \item \emph{An unbiased KL estimate.} We estimate $\KL[\pith\|\piref]$ by Monte Carlo, $\E_{y\sim\pith}[\log\pith(y\mid x)-\log\piref(y\mid x)]$. This is only valid if the samples come from exactly the distribution we score, so evaluation uses temperature 1 with no top-$k$ or top-$p$ truncation, whereas the preference data were sampled at temperature 0.9 with top-$p$ 0.95. (The paper instead sums exact per-token KLs along sampled sequences, which has lower variance. Both estimate the same sequence-level KL.)
 \end{itemize}
 
-\paragraph{Experiments.} \textbf{(E1) $\beta$ sweep:} DPO with $\beta\in\{\todo{values}\}$, plotting reward against KL to test the claim that $\beta$ controls the trade-off (a small-scale version of paper Fig.~2). \textbf{(E2) Baselines:} comparison with SFT on preferred answers only (Preferred-FT) and with the unweighted objective (unlikelihood), to test whether the negative examples and the per-pair weight matter. \textbf{(E3) Training dynamics:} the log-probabilities of $y_w$ and $y_l$ and the implicit-reward accuracy logged during training. \todo{keep or drop E3}
+\paragraph{Correctness checks.} The derivation gives free tests. Before training, the policy equals the reference, so every margin is zero and the loss must equal $\log 2$. We assert this on real batches, which catches any mismatch in tokenisation or masking between policy and cached reference scores. We also check that rescoring a pair in FP32 reproduces the cached reference log-probabilities ($<10^{-4}$ nats per token), that log-probabilities accumulated during generation match those of the scoring function (so the KL estimate scores what was sampled), and, on a toy model, that the gradient raises $\log\pith(y_w)$ and lowers $\log\pith(y_l)$.
+
+\paragraph{Differences from the paper.} We use the same reward classifier as the paper (SiEBERT), but the paper uses GPT-2-large, 25{,}000 prefixes with four completions each (six pairs per prefix), batch 64 and RMSprop at learning rate $10^{-6}$, and traces its frontier with $\beta\in\{0.05,0.1,1,5\}$, evaluating each run every 100 steps until convergence (paper \S6.1, App.~B--C.1). Our model is six times smaller and our budget is tiny (48 updates). In exchange, we repeat the whole pipeline (reference fine-tuning, pair sampling, training, evaluation) with five seeds, which the paper does not report.
 
 %=====================================================================
-\section{Results}\label{sec:results}
+\section{Experiments and results}\label{sec:results}
 
-\todo{Figure 1: reward vs KL for each $\beta$ (E1). Figure 2: comparison with baselines (E2). Optional figure: log-probabilities of $y_w$, $y_l$ during training (E3).}
+\paragraph{Design.} Each experiment tests one point of Section~\ref{sec:reading}. \textbf{E1:} DPO with $\beta\in\{0.05,0.1,0.5\}$, plus $\{0.2,0.3\}$ added afterwards as an exploratory extension. \textbf{E2:} DPO against Preferred-FT, with identical pairs and compute. \textbf{E3:} on 35--50 held-out pairs per seed built from test prompts, how often the implicit reward $\hat r_\theta$, and how often the raw likelihood $\log\pith(y\mid x)$, ranks $y_w$ above $y_l$. Every generation is also scored by a second classifier never used in training (DistilBERT fine-tuned on SST-2), to check that gains are not specific to the labeller. We report means and standard deviations across five seeds, and per-seed 95\% paired bootstrap intervals over test prompts.
 
-% \begin{figure}[t]
-%   \centering
-%   \includegraphics[width=0.48\linewidth]{fig_beta_frontier.pdf}\hfill
-%   \includegraphics[width=0.48\linewidth]{fig_baselines.pdf}
-%   \caption{Left: reward vs KL to the reference for each $\beta$. Right: DPO vs Preferred-FT and unlikelihood.}
-%   \label{fig:results}
-% \end{figure}
+\begin{table}[!htb]
+\centering\small
+\begin{tabular}{lccccc}
+\toprule
+Method & SiEBERT (\%) & DistilBERT (\%) & KL (nats) & Implicit acc.\ (\%) & Raw acc.\ (\%) \\
+\midrule
+Reference ($\piref$)        & $55.7\pm2.1$ & $55.2\pm2.0$ & $0$ & $50$ & $49\pm5$ \\
+Preferred-FT                & $68.1\pm2.5$ & $67.9\pm2.5$ & $2.48\pm0.11$ & $58\pm7$ & $48\pm4$ \\
+DPO $\beta=0.05$            & $\mathbf{78.7\pm1.6}$ & $\mathbf{79.5\pm2.1}$ & $1.37\pm0.22$ & $81\pm9$ & $51\pm7$ \\
+DPO $\beta=0.1$             & $78.3\pm1.2$ & $79.1\pm0.6$ & $1.26\pm0.20$ & $80\pm9$ & $51\pm7$ \\
+DPO $\beta=0.2$\textsuperscript{*} & $75.3\pm2.5$ & $77.1\pm1.5$ & $1.07\pm0.12$ & $79\pm11$ & $50\pm7$ \\
+DPO $\beta=0.3$\textsuperscript{*} & $74.9\pm0.9$ & $74.5\pm1.3$ & $0.94\pm0.12$ & $75\pm13$ & $51\pm7$ \\
+DPO $\beta=0.5$             & $71.5\pm2.3$ & $71.9\pm3.5$ & $0.82\pm0.09$ & $75\pm13$ & $51\pm7$ \\
+\bottomrule
+\end{tabular}
+\caption{Held-out results, mean $\pm$ standard deviation across five seeds. SiEBERT/DistilBERT: mean positive-class probability of generated reviews. KL: per 48-token completion. Implicit / raw accuracy: share of held-out pairs where $\hat r_\theta$ / $\log\pith$ is higher for $y_w$ than for $y_l$. \textsuperscript{*}Exploratory.}
+\label{tab:results}
+\end{table}
 
-\todo{Describe what each plot shows, with numbers.}
+\begin{figure}[!htb]
+  \centering
+  \includegraphics[width=0.55\linewidth]{results/presentation_figures/reward_kl_transparent.png}
+  \caption{SiEBERT reward against KL to the reference (E1, E2). Error bars: $\pm1$ standard deviation across five seeds.}
+  \label{fig:frontier}
+\end{figure}
+
+\paragraph{E1: $\beta$ orders the trade-off, but weakly.} KL decreases monotonically with $\beta$, from 1.37 to 0.82 nats, and reward follows, from 78.7\% to 71.5\%: the DPO runs lie on one increasing curve (Figure~\ref{fig:frontier}), as in paper Fig.~2. The effect is compressed, though: a tenfold increase of $\beta$ only divides the KL by 1.7, and $\beta=0.05$ and $0.1$ are indistinguishable (0.4 pp apart, under one seed standard deviation).
+
+\paragraph{E2: DPO dominates Preferred-FT on the same data.} Preferred-FT lifts the reward from 55.7\% to 68.1\%, but drifts furthest from the reference (2.48 nats). Every DPO setting reaches a higher reward with a lower KL. At $\beta=0.05$ the gain is $+10.7\pm3.0$ pp for $1.10\pm0.22$ fewer nats, and for $\beta\le0.1$ the paired interval excludes zero on all five seeds and for both classifiers. At $\beta=0.5$ the reward gain ($+3.5$ pp) is not significant on any seed, but DPO still matches Preferred-FT at a third of its KL. DistilBERT reproduces the ordering within 2 pp, so the gains are not an artefact of the labelling classifier.
+
+\paragraph{E3: a reward model, not a likelihood ranker.} The implicit reward of the DPO policies ranks held-out pairs correctly 75--81\% of the time, against 58\% for Preferred-FT and 50\% by construction for the reference. The raw likelihood, however, stays at chance for \emph{every} model, DPO included. DPO has not made good completions more probable than bad ones. It has made them more probable \emph{relative to the reference}, exactly as Section~\ref{sec:reading} predicts. Completion lengths stay at 46.8--47.5 tokens for all methods, so none of the gains come from shorter outputs.
 
 %=====================================================================
 \section{Discussion and limitations}\label{sec:discussion}
 
-\todo{Link the results back to Sections~\ref{sec:dpo} and~\ref{sec:critique}: does $\beta$ behave as predicted? Does the weighting prevent degeneration? What surprised us? Limitations of our setup (small model, automatic reward, single seed, offline pairs).}
+\paragraph{What we learned.} The three predictions of Section~\ref{sec:reading} hold, with one nuance: at a small budget, the distance the policy travels is limited by training as much as by $\beta$. Below 0.1, a smaller $\beta$ mostly delays the saturation of the sigmoid in the loss rather than moving the policy further. The reference and the negative example are what DPO buys over Preferred-FT: on the same pairs, it learns more about sentiment while changing the model less. We were surprised that the absolute ranking does not improve at all. Training curves of $\log\pith(y_w)$ and $\log\pith(y_l)$, which we did not log, would show how this happens.
+
+\paragraph{Relation to our critique.} Unlike the paper's real-task evaluation, our reward is exact, checked by a second classifier, and every comparison carries seed variability. We share its offline limitation, and our KL values (at most 1.4 nats for DPO, against up to 20 in paper Fig.~2) stay in the low-KL corner of its frontier, too close to $\piref$ to see what happens when the policy leaves the data.
+
+\paragraph{Limitations.} Small model and data (124M parameters, about 380 pairs, 100 test prompts), so seed-to-seed deviations reach 2--3 pp and the held-out accuracies rest on 35--50 pairs per seed. No PPO baseline, so we cannot test the paper's main claim that DPO's frontier dominates PPO, and no unlikelihood ablation, so the role of the per-pair weight is untested. Both classifiers judge sentiment only and would not detect a loss of fluency, and we did not rate samples by hand. $\beta=0.2$ and $0.3$ were added after seeing the first results.
 
 %=====================================================================
 \section{Conclusion}\label{sec:conclusion}
 
-\todo{Three or four sentences: what DPO contributes, what our experiments confirm or qualify, and our overall opinion of the paper.}
+Our reimplementation confirms its central behaviour on a controlled task: from the same pairs it reaches 79\% positive sentiment against 68\% for supervised fine-tuning, with about half the divergence from the reference. It also qualifies two readings of the paper: $\beta$ is a weaker control than the closed form suggests when training is short, and the policy is a reward model only through its log-ratio to the reference. We find the paper convincing on its main claim and elegant in its argument. Its evidence on real tasks, which rests on GPT-4 judgements and a single PPO implementation, leaves the size of its advantage open.
 
 %=====================================================================
 \section*{Use of AI assistants}
 
-\todo{Complete and check this section; it is mandatory.} We used Claude (Anthropic) during this project to help us read the paper (explanations of the derivation and of the figures), to suggest a split of the presentation and candidate experiments, and to draft a first version of the non-experimental sections of this report, which we then reviewed and edited. \todo{Say whether an AI assistant helped with the code, the plots or the slides, and how its output was checked.} All results reported here come from our own runs.
+\todo{Complete and check this section, it is mandatory.} We used Claude (Anthropic) to draft a rough first version of this report, which we then reviewed, completed and edited. All results reported here come from our own runs.
 
 %=====================================================================
-\begin{thebibliography}{9}\small
+\begin{thebibliography}{9}\footnotesize\setlength{\itemsep}{0pt}\setlength{\parsep}{0pt}
 \bibitem{rafailov2023dpo} R.~Rafailov, A.~Sharma, E.~Mitchell, S.~Ermon, C.~D.~Manning, C.~Finn. Direct Preference Optimization: Your Language Model is Secretly a Reward Model. \emph{NeurIPS}, 2023.
 \bibitem{bradley1952rank} R.~A.~Bradley, M.~E.~Terry. Rank analysis of incomplete block designs: I. The method of paired comparisons. \emph{Biometrika}, 39(3/4):324--345, 1952.
 \bibitem{christiano2017deep} P.~F.~Christiano, J.~Leike, T.~Brown, M.~Martic, S.~Legg, D.~Amodei. Deep reinforcement learning from human preferences. \emph{NeurIPS}, 2017.
